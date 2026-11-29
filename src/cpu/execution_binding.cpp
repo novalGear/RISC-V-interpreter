@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstddef>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -35,6 +36,11 @@ constexpr std::array RegisterImmediateOperands{
   OperandContract{"rs1", Interpretation::IntegerRegisterIndex, 5},
   OperandContract{"imm", Interpretation::Signed, 12},
 };
+constexpr std::array ShiftImmediateOperands{
+  OperandContract{"rd", Interpretation::IntegerRegisterIndex, 5},
+  OperandContract{"rs1", Interpretation::IntegerRegisterIndex, 5},
+  OperandContract{"shamt", Interpretation::Unsigned, 5},
+};
 constexpr std::array StoreOperands{
   OperandContract{"rs1", Interpretation::IntegerRegisterIndex, 5},
   OperandContract{"rs2", Interpretation::IntegerRegisterIndex, 5},
@@ -49,13 +55,56 @@ constexpr std::array JumpOperands{
   OperandContract{"rd", Interpretation::IntegerRegisterIndex, 5},
   OperandContract{"imm", Interpretation::Signed, 21},
 };
+constexpr std::array UpperImmediateOperands{
+  OperandContract{"rd", Interpretation::IntegerRegisterIndex, 5},
+  OperandContract{"imm", Interpretation::Unsigned, 20},
+};
+constexpr std::array FenceOperands{
+  OperandContract{"pred", Interpretation::FenceSet, 4},
+  OperandContract{"succ", Interpretation::FenceSet, 4},
+};
+constexpr std::array<OperandContract, 0> NoOperands{};
 constexpr std::array Contracts{
   BindingContract{"add", ExecutionKind::Add, RegisterRegisterOperands},
   BindingContract{"addi", ExecutionKind::Addi, RegisterImmediateOperands},
-  BindingContract{"lw", ExecutionKind::Lw, RegisterImmediateOperands},
-  BindingContract{"sw", ExecutionKind::Sw, StoreOperands},
+  BindingContract{"and", ExecutionKind::And, RegisterRegisterOperands},
+  BindingContract{"andi", ExecutionKind::Andi, RegisterImmediateOperands},
+  BindingContract{"auipc", ExecutionKind::Auipc, UpperImmediateOperands},
   BindingContract{"beq", ExecutionKind::Beq, BranchOperands},
+  BindingContract{"bge", ExecutionKind::Bge, BranchOperands},
+  BindingContract{"bgeu", ExecutionKind::Bgeu, BranchOperands},
+  BindingContract{"blt", ExecutionKind::Blt, BranchOperands},
+  BindingContract{"bltu", ExecutionKind::Bltu, BranchOperands},
+  BindingContract{"bne", ExecutionKind::Bne, BranchOperands},
+  BindingContract{"ebreak", ExecutionKind::Ebreak, NoOperands},
+  BindingContract{"ecall", ExecutionKind::Ecall, NoOperands},
+  BindingContract{"fence", ExecutionKind::Fence, FenceOperands},
   BindingContract{"jal", ExecutionKind::Jal, JumpOperands},
+  BindingContract{"jalr", ExecutionKind::Jalr, RegisterImmediateOperands},
+  BindingContract{"lb", ExecutionKind::Lb, RegisterImmediateOperands},
+  BindingContract{"lbu", ExecutionKind::Lbu, RegisterImmediateOperands},
+  BindingContract{"lh", ExecutionKind::Lh, RegisterImmediateOperands},
+  BindingContract{"lhu", ExecutionKind::Lhu, RegisterImmediateOperands},
+  BindingContract{"lui", ExecutionKind::Lui, UpperImmediateOperands},
+  BindingContract{"lw", ExecutionKind::Lw, RegisterImmediateOperands},
+  BindingContract{"or", ExecutionKind::Or, RegisterRegisterOperands},
+  BindingContract{"ori", ExecutionKind::Ori, RegisterImmediateOperands},
+  BindingContract{"sb", ExecutionKind::Sb, StoreOperands},
+  BindingContract{"sh", ExecutionKind::Sh, StoreOperands},
+  BindingContract{"sll", ExecutionKind::Sll, RegisterRegisterOperands},
+  BindingContract{"slli", ExecutionKind::Slli, ShiftImmediateOperands},
+  BindingContract{"slt", ExecutionKind::Slt, RegisterRegisterOperands},
+  BindingContract{"slti", ExecutionKind::Slti, RegisterImmediateOperands},
+  BindingContract{"sltiu", ExecutionKind::Sltiu, RegisterImmediateOperands},
+  BindingContract{"sltu", ExecutionKind::Sltu, RegisterRegisterOperands},
+  BindingContract{"sra", ExecutionKind::Sra, RegisterRegisterOperands},
+  BindingContract{"srai", ExecutionKind::Srai, ShiftImmediateOperands},
+  BindingContract{"srl", ExecutionKind::Srl, RegisterRegisterOperands},
+  BindingContract{"srli", ExecutionKind::Srli, ShiftImmediateOperands},
+  BindingContract{"sub", ExecutionKind::Sub, RegisterRegisterOperands},
+  BindingContract{"sw", ExecutionKind::Sw, StoreOperands},
+  BindingContract{"xor", ExecutionKind::Xor, RegisterRegisterOperands},
+  BindingContract{"xori", ExecutionKind::Xori, RegisterImmediateOperands},
 };
 
 void ValidateOperands (

@@ -1,6 +1,7 @@
 #include "cpu/cpu.hpp"
 #include "machine/memory.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -16,6 +17,62 @@ using riscv::cpu::TrapCause;
 using riscv::machine::Memory;
 using riscv::machine::MemoryFault;
 using riscv::machine::MemoryFaultKind;
+
+constexpr std::uint32_t EncodeR (
+  std::uint32_t Funct7,
+  std::uint32_t Rs2,
+  std::uint32_t Rs1,
+  std::uint32_t Funct3,
+  std::uint32_t Rd
+  )
+{
+  return (Funct7 << 25) | (Rs2 << 20) | (Rs1 << 15) | (Funct3 << 12) | (Rd << 7) |
+         0x33U;
+}
+
+constexpr std::uint32_t EncodeI (
+  std::uint32_t Immediate,
+  std::uint32_t Rs1,
+  std::uint32_t Funct3,
+  std::uint32_t Rd,
+  std::uint32_t Opcode = 0x13U
+  )
+{
+  return ((Immediate & 0xfffU) << 20) | (Rs1 << 15) | (Funct3 << 12) | (Rd << 7) |
+         Opcode;
+}
+
+constexpr std::uint32_t EncodeS (
+  std::uint32_t Immediate,
+  std::uint32_t Rs2,
+  std::uint32_t Rs1,
+  std::uint32_t Funct3
+  )
+{
+  return ((Immediate & 0xfe0U) << 20) | (Rs2 << 20) | (Rs1 << 15) | (Funct3 << 12) |
+         ((Immediate & 0x1fU) << 7) | 0x23U;
+}
+
+constexpr std::uint32_t EncodeB (
+  std::uint32_t Immediate,
+  std::uint32_t Rs2,
+  std::uint32_t Rs1,
+  std::uint32_t Funct3
+  )
+{
+  return ((Immediate & 0x1000U) << 19) | ((Immediate & 0x7e0U) << 20) |
+         (Rs2 << 20) | (Rs1 << 15) | (Funct3 << 12) |
+         ((Immediate & 0x1eU) << 7) | ((Immediate & 0x800U) >> 4) | 0x63U;
+}
+
+constexpr std::uint32_t EncodeU (
+  std::uint32_t Immediate,
+  std::uint32_t Rd,
+  std::uint32_t Opcode
+  )
+{
+  return (Immediate << 12) | (Rd << 7) | Opcode;
+}
 
 bool Expect (bool Condition, std::string_view Description)
 {
@@ -79,13 +136,26 @@ bool TestMemoryAccess ()
   Memory GuestMemory (8);
   bool Passed = Expect (GuestMemory.Write32 (0, 0x78563412U).has_value (), "write word");
   Passed = Expect (GuestMemory.Read32 (0).value () == 0x78563412U, "little-endian round trip") && Passed;
+  Passed = Expect (GuestMemory.Read8 (0).value () == std::byte{0x12}, "byte reads low address first") && Passed;
+  Passed = Expect (GuestMemory.Read16 (2).value () == 0x7856U, "halfword reads little-endian") && Passed;
+  Passed = Expect (GuestMemory.Write8 (1, 0xabU).has_value (), "write byte") && Passed;
+  Passed = Expect (GuestMemory.Read16 (0).value () == 0xab12U, "byte write changes one byte") && Passed;
+  Passed = Expect (GuestMemory.Write16 (4, 0xcdefU).has_value (), "write halfword") && Passed;
+  Passed = Expect (GuestMemory.Read8 (4).value () == std::byte{0xef}, "halfword low byte") && Passed;
+  Passed = Expect (GuestMemory.Read8 (5).value () == std::byte{0xcd}, "halfword high byte") && Passed;
 
   const auto Misaligned = GuestMemory.Read32 (2);
   Passed = ExpectMemoryFault (Misaligned, MemoryFaultKind::Misaligned, "misaligned read fails") && Passed;
+  Passed = ExpectMemoryFault (
+    GuestMemory.Read16 (1), MemoryFaultKind::Misaligned, "misaligned halfword read fails"
+    ) && Passed;
 
   const auto OutOfRange = GuestMemory.Write32 (8, 0xffffffffU);
   Passed = ExpectMemoryFault (OutOfRange, MemoryFaultKind::AccessFault, "out-of-range write fails") && Passed;
-  Passed = Expect (GuestMemory.Read32 (4).value () == 0, "failed write changes no bytes") && Passed;
+  Passed = Expect (
+    GuestMemory.Read32 (4).value () == 0x0000cdefU,
+    "failed write changes no bytes"
+    ) && Passed;
 
   Memory ShortMemory (6);
   const auto PartialWrite = ShortMemory.Write32 (4, 0xaabbccddU);
@@ -100,6 +170,17 @@ bool TestMemoryAccess ()
     ShortMemory.Read8 (5).value () == std::byte{0},
     "failed write preserves second prefix byte"
     ) && Passed;
+
+  Memory ShortHalfwordMemory (5);
+  Passed = ExpectMemoryFault (
+    ShortHalfwordMemory.Write16 (4, 0xaabbU),
+    MemoryFaultKind::AccessFault,
+    "partial halfword write fails"
+    ) && Passed;
+  Passed = Expect (
+    ShortHalfwordMemory.Read8 (4).value () == std::byte{0},
+    "failed halfword write preserves prefix byte"
+    ) && Passed;
   return Passed;
 }
 
@@ -111,6 +192,8 @@ bool TestArithmeticX0AndAliasing ()
   Passed = PutInstruction (GuestMemory, 4, 0xfff08013U) && Passed; // addi x0, x1, -1
   Passed = PutInstruction (GuestMemory, 8, 0xffe08193U) && Passed; // addi x3, x1, -2
   Passed = PutInstruction (GuestMemory, 12, 0x002001b3U) && Passed; // add x3, x0, x2
+  Passed = PutInstruction (GuestMemory, 16, EncodeR (0x20, 2, 1, 0, 2)) && Passed;
+  Passed = PutInstruction (GuestMemory, 20, EncodeI (0xfffU, 1, 4, 1)) && Passed;
   Processor.SetRegister (1, 0xffffffffU);
   Processor.SetRegister (2, 2);
 
@@ -125,6 +208,104 @@ bool TestArithmeticX0AndAliasing ()
   Processor.SetRegister (0, 0xffffffffU);
   Passed = Expect (Processor.Step ().has_value (), "add sourcing x0 executes") && Passed;
   Passed = Expect (Processor.Register (3) == 2, "x0 reads as zero") && Passed;
+  Processor.SetRegister (1, 10);
+  Processor.SetRegister (2, 3);
+  Passed = Expect (Processor.Step ().has_value (), "sub aliased with rs2 executes") && Passed;
+  Passed = Expect (Processor.Register (2) == 7, "destination reads rs2 before write") && Passed;
+  Processor.SetRegister (1, 0xaaaaaaaaU);
+  Passed = Expect (Processor.Step ().has_value (), "xori aliased with rs1 executes") && Passed;
+  Passed = Expect (Processor.Register (1) == 0x55555555U, "immediate source is read before write") && Passed;
+  return Passed;
+}
+
+bool TestRegisterIntegerOperations ()
+{
+  struct Case {
+    std::uint32_t Instruction;
+    std::uint32_t Left;
+    std::uint32_t Right;
+    std::uint32_t Expected;
+    std::string_view Description;
+  };
+  constexpr std::array Cases{
+    Case{EncodeR (0x00, 2, 1, 0, 3), 0x7fffffffU, 1, 0x80000000U, "add signed boundary"},
+    Case{EncodeR (0x20, 2, 1, 0, 3), 0x80000000U, 1, 0x7fffffffU, "sub signed boundary"},
+    Case{EncodeR (0x00, 2, 1, 1, 3), 1, 32, 1, "sll masks register shift to zero"},
+    Case{EncodeR (0x00, 2, 1, 1, 3), 1, 63, 0x80000000U, "sll masks register shift to 31"},
+    Case{EncodeR (0x00, 2, 1, 2, 3), 0xffffffffU, 0, 1, "slt compares signed values"},
+    Case{EncodeR (0x00, 2, 1, 3, 3), 0xffffffffU, 0, 0, "sltu disagrees with signed comparison"},
+    Case{EncodeR (0x00, 2, 1, 4, 3), 0xa5a5ffffU, 0x0f0ff0f0U, 0xaaaa0f0fU, "xor"},
+    Case{EncodeR (0x00, 2, 1, 5, 3), 0x80000000U, 32, 0x80000000U, "srl masks register shift to zero"},
+    Case{EncodeR (0x00, 2, 1, 5, 3), 0x80000000U, 63, 1, "srl masks register shift to 31"},
+    Case{EncodeR (0x20, 2, 1, 5, 3), 0x80000000U, 63, 0xffffffffU, "sra masks and sign-fills"},
+    Case{EncodeR (0x00, 2, 1, 6, 3), 0xa5000000U, 0x00a50000U, 0xa5a50000U, "or"},
+    Case{EncodeR (0x00, 2, 1, 7, 3), 0xa5a5ffffU, 0x0f0ff0f0U, 0x0505f0f0U, "and"},
+  };
+
+  Memory GuestMemory (Cases.size () * 4);
+  Cpu Processor (GuestMemory);
+  bool Passed = true;
+  for (std::size_t Index = 0; Index < Cases.size (); ++Index) {
+    const Case &Current = Cases[Index];
+    Passed = PutInstruction (GuestMemory, Index * 4, Current.Instruction) && Passed;
+    Processor.SetRegister (1, Current.Left);
+    Processor.SetRegister (2, Current.Right);
+    Passed = Expect (Processor.Step ().has_value (), Current.Description) && Passed;
+    Passed = Expect (Processor.Register (3) == Current.Expected, Current.Description) && Passed;
+  }
+  return Passed;
+}
+
+bool TestImmediateIntegerOperations ()
+{
+  struct Case {
+    std::uint32_t Instruction;
+    std::uint32_t Source;
+    std::uint32_t Expected;
+    std::string_view Description;
+  };
+  constexpr std::array Cases{
+    Case{EncodeI (1, 1, 0, 3), 0x7fffffffU, 0x80000000U, "addi signed boundary"},
+    Case{EncodeI (0x800, 1, 2, 3), 0xfffff800U, 0, "slti equal immediate minimum"},
+    Case{EncodeI (0x7ff, 1, 2, 3), 0x80000000U, 1, "slti signed boundary"},
+    Case{EncodeI (0xfff, 1, 3, 3), 0, 1, "sltiu sign-extends before unsigned comparison"},
+    Case{EncodeI (0xfff, 1, 3, 3), 0xffffffffU, 0, "sltiu unsigned equality"},
+    Case{EncodeI (0xf0f, 1, 4, 3), 0xaaaa0000U, 0x5555ff0fU, "xori sign-extended immediate"},
+    Case{EncodeI (0xf0f, 1, 6, 3), 0x000000f0U, 0xffffffffU, "ori sign-extended immediate"},
+    Case{EncodeI (0xf0f, 1, 7, 3), 0x12345678U, 0x12345608U, "andi sign-extended immediate"},
+    Case{EncodeI (0, 1, 1, 3), 0x80000001U, 0x80000001U, "slli zero"},
+    Case{EncodeI (31, 1, 1, 3), 1, 0x80000000U, "slli 31"},
+    Case{EncodeI (0, 1, 5, 3), 0x80000001U, 0x80000001U, "srli zero"},
+    Case{EncodeI (31, 1, 5, 3), 0x80000000U, 1, "srli 31"},
+    Case{EncodeI (0x400, 1, 5, 3), 0x80000001U, 0x80000001U, "srai zero"},
+    Case{EncodeI (0x41f, 1, 5, 3), 0x80000000U, 0xffffffffU, "srai 31"},
+  };
+
+  Memory GuestMemory (Cases.size () * 4);
+  Cpu Processor (GuestMemory);
+  bool Passed = true;
+  for (std::size_t Index = 0; Index < Cases.size (); ++Index) {
+    const Case &Current = Cases[Index];
+    Passed = PutInstruction (GuestMemory, Index * 4, Current.Instruction) && Passed;
+    Processor.SetRegister (1, Current.Source);
+    Passed = Expect (Processor.Step ().has_value (), Current.Description) && Passed;
+    Passed = Expect (Processor.Register (3) == Current.Expected, Current.Description) && Passed;
+  }
+  return Passed;
+}
+
+bool TestUpperImmediateOperations ()
+{
+  Memory GuestMemory (4100);
+  Cpu Processor (GuestMemory);
+  bool Passed = PutInstruction (GuestMemory, 0, EncodeU (0xfffffU, 3, 0x37U));
+  Passed = PutInstruction (GuestMemory, 4096, EncodeU (0xfffffU, 4, 0x17U)) && Passed;
+
+  Passed = Expect (Processor.Step ().has_value (), "lui executes") && Passed;
+  Passed = Expect (Processor.Register (3) == 0xfffff000U, "lui places all upper bits") && Passed;
+  Processor.SetPc (4096);
+  Passed = Expect (Processor.Step ().has_value (), "auipc executes") && Passed;
+  Passed = Expect (Processor.Register (4) == 0, "auipc wraps in RV32") && Passed;
   return Passed;
 }
 
@@ -168,12 +349,213 @@ bool TestBranchesAndJump ()
   return Passed;
 }
 
+bool TestAllBranchConditions ()
+{
+  struct Case {
+    std::uint32_t Funct3;
+    std::uint32_t TakenLeft;
+    std::uint32_t TakenRight;
+    std::uint32_t UntakenLeft;
+    std::uint32_t UntakenRight;
+    std::string_view Description;
+  };
+  constexpr std::array Cases{
+    Case{0, 7, 7, 7, 8, "beq"},
+    Case{1, 7, 8, 7, 7, "bne"},
+    Case{4, 0x80000000U, 0, 0, 0x80000000U, "blt signed"},
+    Case{5, 0, 0x80000000U, 0x80000000U, 0, "bge signed"},
+    Case{6, 0, 0xffffffffU, 0xffffffffU, 0, "bltu unsigned"},
+    Case{7, 0xffffffffU, 0, 0, 0xffffffffU, "bgeu unsigned"},
+  };
+
+  Memory GuestMemory (12);
+  Cpu Processor (GuestMemory);
+  bool Passed = true;
+  for (const Case &Current : Cases) {
+    Passed = PutInstruction (
+      GuestMemory, 0, EncodeB (8, 2, 1, Current.Funct3)
+      ) && Passed;
+    Processor.SetPc (0);
+    Processor.SetRegister (1, Current.TakenLeft);
+    Processor.SetRegister (2, Current.TakenRight);
+    Passed = Expect (Processor.Step ().has_value (), Current.Description) && Passed;
+    Passed = Expect (Processor.Pc () == 8, Current.Description) && Passed;
+
+    Processor.SetPc (0);
+    Processor.SetRegister (1, Current.UntakenLeft);
+    Processor.SetRegister (2, Current.UntakenRight);
+    Passed = Expect (Processor.Step ().has_value (), Current.Description) && Passed;
+    Passed = Expect (Processor.Pc () == 4, Current.Description) && Passed;
+  }
+  Passed = PutInstruction (GuestMemory, 8, EncodeB (0x1ff8U, 2, 1, 0)) && Passed;
+  Processor.SetPc (8);
+  Processor.SetRegister (1, 9);
+  Processor.SetRegister (2, 9);
+  Passed = Expect (Processor.Step ().has_value (), "negative branch offset executes") && Passed;
+  Passed = Expect (Processor.Pc () == 0, "negative branch reaches wrapped-back target") && Passed;
+  return Passed;
+}
+
+bool TestJalr ()
+{
+  Memory GuestMemory (32);
+  Cpu Processor (GuestMemory);
+  bool Passed = PutInstruction (GuestMemory, 0, EncodeI (1, 1, 0, 5, 0x67U));
+  Passed = PutInstruction (GuestMemory, 4, EncodeI (12, 1, 0, 1, 0x67U)) && Passed;
+  Passed = PutInstruction (GuestMemory, 8, EncodeI (0, 2, 0, 0, 0x67U)) && Passed;
+  Passed = PutInstruction (GuestMemory, 12, EncodeI (2, 1, 0, 5, 0x67U)) && Passed;
+
+  Processor.SetRegister (1, 8);
+  Passed = Expect (Processor.Step ().has_value (), "jalr clears target bit zero") && Passed;
+  Passed = Expect (Processor.Register (5) == 4, "jalr writes link") && Passed;
+  Passed = Expect (Processor.Pc () == 8, "jalr cleared target") && Passed;
+
+  Processor.SetPc (4);
+  Processor.SetRegister (1, 4);
+  Passed = Expect (Processor.Step ().has_value (), "jalr rd equals rs1") && Passed;
+  Passed = Expect (Processor.Register (1) == 8, "jalr aliases after reading base") && Passed;
+  Passed = Expect (Processor.Pc () == 16, "aliased jalr target uses old base") && Passed;
+
+  Processor.SetPc (8);
+  Processor.SetRegister (2, 24);
+  Passed = Expect (Processor.Step ().has_value (), "jalr to x0") && Passed;
+  Passed = Expect (Processor.Register (0) == 0, "jalr discards x0 link") && Passed;
+  Passed = Expect (Processor.Pc () == 24, "jalr x0 still jumps") && Passed;
+
+  Processor.SetPc (12);
+  Processor.SetRegister (1, 8);
+  Processor.SetRegister (5, 0xabcdef01U);
+  auto Result = Processor.Step ();
+  Passed = ExpectTrap (
+    Result, TrapCause::InstructionAddressMisaligned, 12, "misaligned jalr traps"
+    ) && Passed;
+  Passed = ExpectFaultAddress (Result, 10, "jalr misaligned target") && Passed;
+  Passed = Expect (Processor.Register (5) == 0xabcdef01U, "jalr trap precedes link commit") && Passed;
+  Passed = Expect (Processor.Pc () == 12, "jalr trap preserves PC") && Passed;
+  return Passed;
+}
+
+bool TestNarrowLoadsAndStores ()
+{
+  Memory GuestMemory (96);
+  Cpu Processor (GuestMemory);
+  bool Passed = PutInstruction (GuestMemory, 0, EncodeI (0, 1, 0, 3, 0x03U));
+  Passed = PutInstruction (GuestMemory, 4, EncodeI (0, 1, 4, 4, 0x03U)) && Passed;
+  Passed = PutInstruction (GuestMemory, 8, EncodeI (2, 1, 1, 5, 0x03U)) && Passed;
+  Passed = PutInstruction (GuestMemory, 12, EncodeI (2, 1, 5, 6, 0x03U)) && Passed;
+  Passed = PutInstruction (GuestMemory, 16, EncodeS (0, 2, 1, 0)) && Passed;
+  Passed = PutInstruction (GuestMemory, 20, EncodeS (2, 2, 1, 1)) && Passed;
+  Passed = Expect (GuestMemory.Write32 (64, 0x80017f80U).has_value (), "narrow load setup") && Passed;
+  Passed = Expect (GuestMemory.Write32 (68, 0x11223344U).has_value (), "narrow store setup") && Passed;
+  Processor.SetRegister (1, 64);
+
+  Passed = Expect (Processor.Step ().has_value (), "lb executes") && Passed;
+  Passed = Expect (Processor.Register (3) == 0xffffff80U, "lb sign-extends") && Passed;
+  Passed = Expect (Processor.Step ().has_value (), "lbu executes") && Passed;
+  Passed = Expect (Processor.Register (4) == 0x80U, "lbu zero-extends") && Passed;
+  Passed = Expect (Processor.Step ().has_value (), "lh executes") && Passed;
+  Passed = Expect (Processor.Register (5) == 0xffff8001U, "lh is little-endian and sign-extends") && Passed;
+  Passed = Expect (Processor.Step ().has_value (), "lhu executes") && Passed;
+  Passed = Expect (Processor.Register (6) == 0x8001U, "lhu is little-endian and zero-extends") && Passed;
+
+  Processor.SetRegister (1, 68);
+  Processor.SetRegister (2, 0xaabbccddU);
+  Passed = Expect (Processor.Step ().has_value (), "sb executes") && Passed;
+  Passed = Expect (GuestMemory.Read32 (68).value () == 0x112233ddU, "sb writes only low byte") && Passed;
+  Passed = Expect (Processor.Step ().has_value (), "sh executes") && Passed;
+  Passed = Expect (GuestMemory.Read32 (68).value () == 0xccdd33ddU, "sh writes little-endian low halfword") && Passed;
+  return Passed;
+}
+
+bool TestNarrowDataFaults ()
+{
+  Memory GuestMemory (65);
+  Cpu Processor (GuestMemory);
+  bool Passed = PutInstruction (GuestMemory, 0, EncodeI (0, 1, 0, 3, 0x03U)); // lb
+  Passed = PutInstruction (GuestMemory, 4, EncodeI (0, 1, 1, 3, 0x03U)) && Passed; // lh
+  Passed = PutInstruction (GuestMemory, 8, EncodeS (0, 2, 1, 0)) && Passed; // sb
+  Passed = PutInstruction (GuestMemory, 12, EncodeS (0, 2, 1, 1)) && Passed; // sh
+  Processor.SetRegister (2, 0xaabbccddU);
+  Processor.SetRegister (3, 0x12345678U);
+
+  Processor.SetRegister (1, 65);
+  auto Result = Processor.Step ();
+  Passed = ExpectTrap (Result, TrapCause::LoadAccessFault, 0, "lb access fault") && Passed;
+  Passed = Expect (Processor.Register (3) == 0x12345678U, "failed lb preserves destination") && Passed;
+  Passed = Expect (Processor.Pc () == 0, "failed lb preserves PC") && Passed;
+
+  Processor.SetPc (4);
+  Processor.SetRegister (1, 63);
+  Result = Processor.Step ();
+  Passed = ExpectTrap (Result, TrapCause::LoadAddressMisaligned, 4, "lh alignment fault") && Passed;
+  Passed = ExpectFaultAddress (Result, 63, "lh misaligned address") && Passed;
+  Passed = Expect (Processor.Pc () == 4, "misaligned lh preserves PC") && Passed;
+  Processor.SetRegister (1, 64);
+  Result = Processor.Step ();
+  Passed = ExpectTrap (Result, TrapCause::LoadAccessFault, 4, "lh access fault") && Passed;
+  Passed = Expect (Processor.Register (3) == 0x12345678U, "failed lh preserves destination") && Passed;
+  Passed = Expect (Processor.Pc () == 4, "failed lh preserves PC") && Passed;
+
+  Processor.SetPc (8);
+  Processor.SetRegister (1, 65);
+  Result = Processor.Step ();
+  Passed = ExpectTrap (Result, TrapCause::StoreAccessFault, 8, "sb access fault") && Passed;
+  Passed = Expect (Processor.Register (2) == 0xaabbccddU, "failed sb preserves source") && Passed;
+  Passed = Expect (GuestMemory.Read8 (64).value () == std::byte{0}, "failed sb preserves memory") && Passed;
+  Passed = Expect (Processor.Pc () == 8, "failed sb preserves PC") && Passed;
+
+  Processor.SetPc (12);
+  Processor.SetRegister (1, 63);
+  Result = Processor.Step ();
+  Passed = ExpectTrap (Result, TrapCause::StoreAddressMisaligned, 12, "sh alignment fault") && Passed;
+  Passed = ExpectFaultAddress (Result, 63, "sh misaligned address") && Passed;
+  Passed = Expect (GuestMemory.Read8 (64).value () == std::byte{0}, "misaligned sh preserves memory") && Passed;
+  Passed = Expect (Processor.Register (2) == 0xaabbccddU, "misaligned sh preserves source") && Passed;
+  Passed = Expect (Processor.Pc () == 12, "misaligned sh preserves PC") && Passed;
+
+  Processor.SetRegister (1, 64);
+  Result = Processor.Step ();
+  Passed = ExpectTrap (Result, TrapCause::StoreAccessFault, 12, "sh access fault") && Passed;
+  Passed = Expect (GuestMemory.Read8 (64).value () == std::byte{0}, "failed sh is atomic") && Passed;
+  Passed = Expect (Processor.Register (2) == 0xaabbccddU, "failed sh preserves source") && Passed;
+  Passed = Expect (Processor.Pc () == 12, "failed sh preserves PC") && Passed;
+  return Passed;
+}
+
+bool TestFenceAndEnvironment ()
+{
+  Memory GuestMemory (12);
+  Cpu Processor (GuestMemory);
+  bool Passed = PutInstruction (GuestMemory, 0, 0x0ff0000fU); // fence iorw, iorw
+  Passed = PutInstruction (GuestMemory, 4, 0x00000073U) && Passed; // ecall
+  Passed = PutInstruction (GuestMemory, 8, 0x00100073U) && Passed; // ebreak
+  Processor.SetRegister (1, 0x12345678U);
+
+  Passed = Expect (Processor.Step ().has_value (), "fence executes as ordering no-op") && Passed;
+  Passed = Expect (Processor.Pc () == 4, "fence advances PC") && Passed;
+  Passed = Expect (Processor.Register (1) == 0x12345678U, "fence preserves registers") && Passed;
+  auto Result = Processor.Step ();
+  Passed = ExpectTrap (Result, TrapCause::EnvironmentCall, 4, "ecall traps") && Passed;
+  Passed = Expect (Processor.Pc () == 4, "ecall preserves PC") && Passed;
+  Passed = Expect (Processor.Register (1) == 0x12345678U, "ecall preserves registers") && Passed;
+  Passed = Expect (!Result.error ().FaultAddress.has_value (), "ecall has no fault address") && Passed;
+  Processor.SetPc (8);
+  Result = Processor.Step ();
+  Passed = ExpectTrap (Result, TrapCause::Breakpoint, 8, "ebreak traps") && Passed;
+  Passed = Expect (Processor.Pc () == 8, "ebreak preserves PC") && Passed;
+  Passed = Expect (Processor.Register (1) == 0x12345678U, "ebreak preserves registers") && Passed;
+  Passed = Expect (!Result.error ().FaultAddress.has_value (), "ebreak has no fault address") && Passed;
+  return Passed;
+}
+
 bool TestIllegalInstructions ()
 {
   Memory GuestMemory (16);
   Cpu Processor (GuestMemory);
   bool Passed = PutInstruction (GuestMemory, 0, 0xffffffffU);
-  Passed = PutInstruction (GuestMemory, 4, 0x402081b3U) && Passed; // recognized sub x3, x1, x2
+  Passed = PutInstruction (GuestMemory, 4, EncodeR (0x01, 2, 1, 0, 3)) && Passed; // recognized mul
+  Passed = PutInstruction (GuestMemory, 8, 0x403170b3U) && Passed; // recognized andn
+  Passed = PutInstruction (GuestMemory, 12, 0xffc12087U) && Passed; // recognized flw
   Processor.SetRegister (3, 0x12345678U);
 
   auto Result = Processor.Step ();
@@ -184,14 +566,19 @@ bool TestIllegalInstructions ()
     "unsupported instruction preserves registers"
     ) && Passed;
 
-  Processor.SetPc (4);
-  Result = Processor.Step ();
-  Passed = ExpectTrap (Result, TrapCause::IllegalInstruction, 4, "unbound instruction traps") && Passed;
-  Passed = Expect (Processor.Pc () == 4, "unbound instruction preserves PC") && Passed;
-  Passed = Expect (
-    Processor.Register (3) == 0x12345678U,
-    "unbound instruction preserves registers"
-    ) && Passed;
+  constexpr std::array ExtensionAddresses{4U, 8U, 12U};
+  for (std::uint32_t Address : ExtensionAddresses) {
+    Processor.SetPc (Address);
+    Result = Processor.Step ();
+    Passed = ExpectTrap (
+      Result, TrapCause::IllegalInstruction, Address, "unbound extension instruction traps"
+      ) && Passed;
+    Passed = Expect (Processor.Pc () == Address, "unbound extension preserves PC") && Passed;
+    Passed = Expect (
+      Processor.Register (3) == 0x12345678U,
+      "unbound extension preserves registers"
+      ) && Passed;
+  }
   return Passed;
 }
 
@@ -371,8 +758,16 @@ int main ()
 {
   bool Passed = TestMemoryAccess ();
   Passed = TestArithmeticX0AndAliasing () && Passed;
+  Passed = TestRegisterIntegerOperations () && Passed;
+  Passed = TestImmediateIntegerOperations () && Passed;
+  Passed = TestUpperImmediateOperations () && Passed;
   Passed = TestLoadAndStore () && Passed;
+  Passed = TestNarrowLoadsAndStores () && Passed;
+  Passed = TestNarrowDataFaults () && Passed;
   Passed = TestBranchesAndJump () && Passed;
+  Passed = TestAllBranchConditions () && Passed;
+  Passed = TestJalr () && Passed;
+  Passed = TestFenceAndEnvironment () && Passed;
   Passed = TestIllegalInstructions () && Passed;
   Passed = TestFetchFaults () && Passed;
   Passed = TestDataFaultsAndFailedStoreAtomicity () && Passed;

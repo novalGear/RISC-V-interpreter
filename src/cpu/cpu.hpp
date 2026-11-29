@@ -18,6 +18,8 @@ enum class TrapCause {
   LoadAccessFault,
   StoreAddressMisaligned,
   StoreAccessFault,
+  EnvironmentCall,
+  Breakpoint,
 };
 
 struct Trap {

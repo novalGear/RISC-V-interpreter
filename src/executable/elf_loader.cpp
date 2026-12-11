@@ -162,7 +162,7 @@ DecodeSegment (
     .executable = (Flags & ELFIO::PF_X) != 0,
   };
 
-  if (Segment.get_type () != ELFIO::PT_LOAD || MemorySize == 0) {
+  if (Segment.get_type () != ELFIO::PT_LOAD) {
     return std::optional<DecodedSegment>{};
   }
 
@@ -171,6 +171,10 @@ DecodeSegment (
       ElfLoadErrorCode::invalid_load_map,
       "load segment is smaller in memory than in the file"
       );
+  }
+
+  if (MemorySize == 0) {
+    return std::optional<DecodedSegment>{};
   }
 
   if (Offset > FileSize || FileByteCount > FileSize - Offset) {
@@ -274,7 +278,8 @@ ValidateEntryPoint (
 
       return Segment.Access.executable &&
              Entry >= Segment.VirtualAddress &&
-             Entry < End;
+             Entry <= End &&
+             End - Entry >= sizeof (std::uint32_t);
     }
     );
 

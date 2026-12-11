@@ -7,6 +7,8 @@
 #include <fstream>
 #include <iostream>
 #include <span>
+#include <stdexcept>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -83,6 +85,10 @@ public:
         std::ofstream output(path_, std::ios::binary | std::ios::trunc);
         output.write(reinterpret_cast<const char*>(bytes.data()),
                      static_cast<std::streamsize>(bytes.size()));
+        output.close();
+        if (!output) {
+            throw std::runtime_error("failed to write temporary ELF fixture");
+        }
     }
 
     ~TemporaryElf()
@@ -153,6 +159,17 @@ bool test_invalid_segment_sizes()
                   "file size larger than memory size should be rejected");
 }
 
+bool test_nonempty_zero_memory_segment()
+{
+    auto bytes = make_elf();
+    put32(bytes, elf_header_size + 20, 0);
+    const TemporaryElf file(bytes);
+    const auto result = LoadElf(file.path());
+    return expect(!result &&
+                      result.error().code == ElfLoadErrorCode::invalid_load_map,
+                  "nonempty segment with zero memory size should be rejected");
+}
+
 bool test_non_executable_entry()
 {
     auto bytes = make_elf();
@@ -162,6 +179,55 @@ bool test_non_executable_entry()
     return expect(!result &&
                       result.error().code == ElfLoadErrorCode::invalid_load_map,
                   "entry point must be executable");
+}
+
+bool test_partial_instruction_at_entry()
+{
+    auto bytes = make_elf();
+    put32(bytes, 24, 0x10004);
+    put32(bytes, elf_header_size + 20, 6);
+    const TemporaryElf file(bytes);
+    const auto result = LoadElf(file.path());
+    return expect(!result &&
+                      result.error().code == ElfLoadErrorCode::invalid_load_map,
+                  "entry must have a complete instruction in its segment");
+}
+
+bool test_overlapping_segments()
+{
+    auto bytes = make_elf();
+    put16(bytes, 44, 2);
+    const std::size_t ph = elf_header_size + program_header_size;
+    put32(bytes, ph, 1);           // PT_LOAD
+    put32(bytes, ph + 4, 0);       // Empty file range
+    put32(bytes, ph + 8, 0x10004); // Overlaps the first segment
+    put32(bytes, ph + 12, 0x10004);
+    put32(bytes, ph + 16, 0);
+    put32(bytes, ph + 20, 4);
+    put32(bytes, ph + 24, 4); // PF_R
+    put32(bytes, ph + 28, 1);
+
+    const TemporaryElf file(bytes);
+    const auto result = LoadElf(file.path());
+    return expect(!result &&
+                      result.error().code == ElfLoadErrorCode::invalid_load_map &&
+                      result.error().message.find("overlap") != std::string::npos,
+                  "overlapping load segments should publish no image");
+}
+
+bool test_segment_rv32_range_overflow()
+{
+    auto bytes = make_elf();
+    put32(bytes, 24, 0xfffffffcU);
+    put32(bytes, elf_header_size + 8, 0xfffffffcU);
+    put32(bytes, elf_header_size + 12, 0xfffffffcU);
+
+    const TemporaryElf file(bytes);
+    const auto result = LoadElf(file.path());
+    return expect(!result &&
+                      result.error().code == ElfLoadErrorCode::invalid_load_map &&
+                      result.error().message.find("RV32 address space") != std::string::npos,
+                  "RV32-overflowing load segment should publish no image");
 }
 
 bool test_missing_file()
@@ -190,7 +256,11 @@ int main(int argc, char** argv)
     bool passed = test_valid_image();
     passed = test_wrong_machine() && passed;
     passed = test_invalid_segment_sizes() && passed;
+    passed = test_nonempty_zero_memory_segment() && passed;
     passed = test_non_executable_entry() && passed;
+    passed = test_partial_instruction_at_entry() && passed;
+    passed = test_overlapping_segments() && passed;
+    passed = test_segment_rv32_range_overflow() && passed;
     passed = test_missing_file() && passed;
 
     for (int argument = 1; argument < argc; ++argument) {

@@ -1,4 +1,5 @@
 #include "cpu/cpu.hpp"
+#include "decoder/decoder.hpp"
 #include "machine/memory.hpp"
 
 #include <array>
@@ -6,6 +7,8 @@
 #include <cstdint>
 #include <expected>
 #include <iostream>
+#include <limits>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 
@@ -28,6 +31,18 @@ constexpr std::uint32_t EncodeR (
 {
   return (Funct7 << 25) | (Rs2 << 20) | (Rs1 << 15) | (Funct3 << 12) | (Rd << 7) |
          0x33U;
+}
+
+constexpr std::uint32_t EncodeFloat (
+  std::uint32_t Funct7,
+  std::uint32_t Rs2,
+  std::uint32_t Rs1,
+  std::uint32_t Rm,
+  std::uint32_t Rd
+  )
+{
+  return (Funct7 << 25) | (Rs2 << 20) | (Rs1 << 15) | (Rm << 12) | (Rd << 7) |
+         0x53U;
 }
 
 constexpr std::uint32_t EncodeI (
@@ -184,6 +199,105 @@ bool TestMemoryAccess ()
   return Passed;
 }
 
+bool TestBulkMemoryAccess ()
+{
+  Memory GuestMemory (8);
+  constexpr std::array Source{
+    std::byte{0x12},
+    std::byte{0x34},
+    std::byte{0x56},
+    std::byte{0x78},
+  };
+  std::array<std::byte, Source.size ()> Destination{};
+
+  bool Passed = Expect (
+    GuestMemory.WriteBytes (4, Source).has_value (),
+    "bulk write may end at upper bound"
+    );
+  Passed = Expect (
+    GuestMemory.ReadBytes (4, Destination).has_value (),
+    "bulk read may end at upper bound"
+    ) && Passed;
+  Passed = Expect (Destination == Source, "bulk byte round trip") && Passed;
+
+  Passed = Expect (
+    GuestMemory.FillBytes (2, 4, std::byte{0xa5}).has_value (),
+    "bulk fill succeeds"
+    ) && Passed;
+  constexpr std::array Filled{
+    std::byte{0xa5},
+    std::byte{0xa5},
+    std::byte{0xa5},
+    std::byte{0xa5},
+  };
+  Destination.fill (std::byte{0});
+  Passed = Expect (GuestMemory.ReadBytes (2, Destination).has_value (), "read filled bytes") && Passed;
+  Passed = Expect (Destination == Filled, "bulk fill writes every byte") && Passed;
+  Passed = Expect (GuestMemory.FillBytes (2, 4).has_value (), "bulk zero fill succeeds") && Passed;
+  Destination.fill (std::byte{0xff});
+  Passed = Expect (GuestMemory.ReadBytes (2, Destination).has_value (), "read zeroed bytes") && Passed;
+  Passed = Expect (
+    Destination == std::array<std::byte, 4>{},
+    "default bulk fill writes zero bytes"
+    ) && Passed;
+
+  Passed = Expect (
+    GuestMemory.ReadBytes (8, std::span<std::byte>{}).has_value (),
+    "empty read succeeds at upper bound"
+    ) && Passed;
+  Passed = Expect (
+    GuestMemory.WriteBytes (8, std::span<const std::byte>{}).has_value (),
+    "empty write succeeds at upper bound"
+    ) && Passed;
+  Passed = Expect (
+    GuestMemory.FillBytes (8, 0).has_value (),
+    "empty fill succeeds at upper bound"
+    ) && Passed;
+  Passed = ExpectMemoryFault (
+    GuestMemory.FillBytes (9, 0),
+    MemoryFaultKind::AccessFault,
+    "empty range beyond upper bound fails"
+    ) && Passed;
+
+  const std::byte LastByte = GuestMemory.Read8 (7).value ();
+  constexpr std::array TooLarge{std::byte{0x11}, std::byte{0x22}};
+  Passed = ExpectMemoryFault (
+    GuestMemory.WriteBytes (7, TooLarge),
+    MemoryFaultKind::AccessFault,
+    "out-of-range bulk write fails"
+    ) && Passed;
+  Passed = Expect (
+    GuestMemory.Read8 (7).value () == LastByte,
+    "failed bulk write changes no bytes"
+    ) && Passed;
+  Passed = ExpectMemoryFault (
+    GuestMemory.FillBytes (7, 2, std::byte{0xee}),
+    MemoryFaultKind::AccessFault,
+    "out-of-range bulk fill fails"
+    ) && Passed;
+  Passed = Expect (
+    GuestMemory.Read8 (7).value () == LastByte,
+    "failed bulk fill changes no bytes"
+    ) && Passed;
+
+  std::array FailedReadDestination{std::byte{0xcc}, std::byte{0xdd}};
+  Passed = ExpectMemoryFault (
+    GuestMemory.ReadBytes (7, FailedReadDestination),
+    MemoryFaultKind::AccessFault,
+    "out-of-range bulk read fails"
+    ) && Passed;
+  Passed = Expect (
+    FailedReadDestination == std::array{std::byte{0xcc}, std::byte{0xdd}},
+    "failed bulk read leaves destination unchanged"
+    ) && Passed;
+  Passed = ExpectMemoryFault (
+    GuestMemory.FillBytes (std::numeric_limits<std::uint32_t>::max (), 2),
+    MemoryFaultKind::AccessFault,
+    "overflowing guest range fails"
+    ) && Passed;
+  return Passed;
+}
+
 bool TestArithmeticX0AndAliasing ()
 {
   Memory GuestMemory (32);
@@ -290,6 +404,308 @@ bool TestImmediateIntegerOperations ()
     Processor.SetRegister (1, Current.Source);
     Passed = Expect (Processor.Step ().has_value (), Current.Description) && Passed;
     Passed = Expect (Processor.Register (3) == Current.Expected, Current.Description) && Passed;
+  }
+  return Passed;
+}
+
+bool TestMultiplyExtension ()
+{
+  struct Case {
+    std::uint32_t Funct3;
+    std::uint32_t Left;
+    std::uint32_t Right;
+    std::uint32_t Expected;
+    std::string_view Description;
+  };
+  constexpr std::array Cases{
+    Case{0, 0xfffffffeU, 3, 0xfffffffaU, "mul returns low half"},
+    Case{1, 0xfffffffeU, 3, 0xffffffffU, "mulh signed high half"},
+    Case{2, 0xfffffffeU, 0xffffffffU, 0xfffffffeU, "mulhsu mixed-sign high half"},
+    Case{3, 0xfffffffeU, 0xffffffffU, 0xfffffffdU, "mulhu unsigned high half"},
+  };
+
+  Memory GuestMemory (Cases.size () * 4);
+  Cpu Processor (GuestMemory);
+  bool Passed = true;
+  for (std::size_t Index = 0; Index < Cases.size (); ++Index) {
+    const Case &Current = Cases[Index];
+    Passed = PutInstruction (
+      GuestMemory, Index * 4, EncodeR (0x01, 2, 1, Current.Funct3, 3)
+      ) && Passed;
+    Processor.SetRegister (1, Current.Left);
+    Processor.SetRegister (2, Current.Right);
+    Passed = Expect (Processor.Step ().has_value (), Current.Description) && Passed;
+    Passed = Expect (Processor.Register (3) == Current.Expected, Current.Description) && Passed;
+  }
+  return Passed;
+}
+
+bool TestDivideExtension ()
+{
+  struct Case {
+    std::uint32_t Funct3;
+    std::uint32_t Dividend;
+    std::uint32_t Divisor;
+    std::uint32_t Expected;
+    std::string_view Description;
+  };
+  constexpr std::array Cases{
+    Case{4, 0xfffffff9U, 3, 0xfffffffeU, "div rounds toward zero"},
+    Case{5, 0xfffffff9U, 3, 0x55555553U, "divu uses unsigned operands"},
+    Case{6, 0xfffffff8U, 3, 0xfffffffeU, "rem follows signed dividend"},
+    Case{7, 0xfffffff8U, 3, 2, "remu uses unsigned operands"},
+    Case{4, 7, 0, 0xffffffffU, "div by zero"},
+    Case{5, 7, 0, 0xffffffffU, "divu by zero"},
+    Case{6, 0x80000001U, 0, 0x80000001U, "rem by zero returns dividend"},
+    Case{7, 0x80000001U, 0, 0x80000001U, "remu by zero returns dividend"},
+    Case{4, 0x80000000U, 0xffffffffU, 0x80000000U, "div minimum overflow"},
+    Case{6, 0x80000000U, 0xffffffffU, 0, "rem minimum overflow"},
+  };
+
+  Memory GuestMemory (Cases.size () * 4);
+  Cpu Processor (GuestMemory);
+  bool Passed = true;
+  for (std::size_t Index = 0; Index < Cases.size (); ++Index) {
+    const Case &Current = Cases[Index];
+    Passed = PutInstruction (
+      GuestMemory, Index * 4, EncodeR (0x01, 2, 1, Current.Funct3, 3)
+      ) && Passed;
+    Processor.SetRegister (1, Current.Dividend);
+    Processor.SetRegister (2, Current.Divisor);
+    Passed = Expect (Processor.Step ().has_value (), Current.Description) && Passed;
+    Passed = Expect (Processor.Register (3) == Current.Expected, Current.Description) && Passed;
+  }
+  return Passed;
+}
+
+bool TestBundledZbbExtensions ()
+{
+  struct Case {
+    std::uint32_t Instruction;
+    std::uint32_t Expected;
+    std::string_view Description;
+  };
+  constexpr std::array Cases{
+    Case{EncodeI (0x604, 1, 1, 3), 0xffffff80U, "sext.b sign-extends byte"},
+    Case{EncodeI (0x605, 1, 1, 3), 0xffff8080U, "sext.h sign-extends halfword"},
+    Case{EncodeR (0x04, 0, 1, 4, 3), 0x00008080U, "zext.h zero-extends halfword"},
+  };
+
+  Memory GuestMemory (Cases.size () * 4);
+  Cpu Processor (GuestMemory);
+  Processor.SetRegister (1, 0xdead8080U);
+  bool Passed = true;
+  for (std::size_t Index = 0; Index < Cases.size (); ++Index) {
+    const Case &Current = Cases[Index];
+    Passed = PutInstruction (GuestMemory, Index * 4, Current.Instruction) && Passed;
+    Passed = Expect (Processor.Step ().has_value (), Current.Description) && Passed;
+    Passed = Expect (Processor.Register (3) == Current.Expected, Current.Description) && Passed;
+  }
+  return Passed;
+}
+
+bool TestAndn ()
+{
+  Memory GuestMemory (8);
+  Cpu Processor (GuestMemory);
+  bool Passed = PutInstruction (GuestMemory, 0, EncodeR (0x20, 2, 1, 7, 2));
+  Passed = PutInstruction (GuestMemory, 4, EncodeR (0x20, 0, 1, 7, 0)) && Passed;
+  Processor.SetRegister (1, 0x12345678U);
+  Processor.SetRegister (2, 0x87654321U);
+
+  Passed = Expect (Processor.Step ().has_value (), "andn executes") && Passed;
+  Passed = Expect (Processor.Register (2) == 0x10101458U, "andn clears rs2 bits in rs1") && Passed;
+  Passed = Expect (Processor.Pc () == 4, "andn advances PC") && Passed;
+  Passed = Expect (Processor.Step ().has_value (), "andn to x0 executes") && Passed;
+  Passed = Expect (Processor.Register (0) == 0, "andn discards x0 result") && Passed;
+  return Passed;
+}
+
+bool TestFloatingArithmeticAndConversion ()
+{
+  struct ArithmeticCase {
+    std::uint32_t Funct7;
+    std::uint32_t Left;
+    std::uint32_t Right;
+    std::uint32_t Expected;
+    std::string_view Description;
+  };
+  constexpr std::array Cases{
+    ArithmeticCase{0x00, 0x3fc00000U, 0x40100000U, 0x40700000U, "fadd.s"},
+    ArithmeticCase{0x04, 0x3fc00000U, 0x40100000U, 0xbf400000U, "fsub.s"},
+    ArithmeticCase{0x08, 0x3fc00000U, 0x40100000U, 0x40580000U, "fmul.s"},
+    ArithmeticCase{0x0c, 0x40100000U, 0x3fc00000U, 0x3fc00000U, "fdiv.s"},
+  };
+
+  Memory GuestMemory ((Cases.size () + 4) * 4);
+  Cpu Processor (GuestMemory);
+  bool Passed = Expect (Processor.Frm () == 0, "frm initializes to RNE");
+  Passed = Expect (Processor.Fflags () == 0, "fflags initializes clear") && Passed;
+  for (std::size_t Index = 0; Index < Cases.size (); ++Index) {
+    const ArithmeticCase &Current = Cases[Index];
+    Passed = PutInstruction (
+      GuestMemory, Index * 4, EncodeFloat (Current.Funct7, 2, 1, 0, 3)
+      ) && Passed;
+    Processor.SetFloatRegisterBits (1, Current.Left);
+    Processor.SetFloatRegisterBits (2, Current.Right);
+    Passed = Expect (Processor.Step ().has_value (), Current.Description) && Passed;
+    Passed = Expect (
+      Processor.FloatRegisterBits (3) == Current.Expected, Current.Description
+      ) && Passed;
+  }
+
+  Passed = PutInstruction (GuestMemory, 16, EncodeFloat (0x68, 0, 1, 0, 3)) && Passed;
+  Processor.SetRegister (1, 0xfffffffdU);
+  Passed = Expect (Processor.Step ().has_value (), "fcvt.s.w exact executes") && Passed;
+  Passed = Expect (
+    Processor.FloatRegisterBits (3) == 0xc0400000U, "fcvt.s.w converts signed word"
+    ) && Passed;
+
+  Passed = PutInstruction (GuestMemory, 20, EncodeFloat (0x68, 0, 1, 7, 3)) && Passed;
+  Processor.SetRegister (1, 0x01000001U);
+  Passed = Expect (Processor.Step ().has_value (), "dynamic RNE fcvt.s.w executes") && Passed;
+  Passed = Expect (
+    Processor.FloatRegisterBits (3) == 0x4b800000U, "fcvt.s.w rounds to nearest even"
+    ) && Passed;
+  Passed = Expect (Processor.Fflags () == 0x01U, "inexact conversion accrues NX") && Passed;
+
+  Passed = PutInstruction (GuestMemory, 24, EncodeFloat (0x00, 2, 1, 5, 3)) && Passed;
+  Processor.SetFloatRegisterBits (3, 0xdeadbeefU);
+  auto Result = Processor.Step ();
+  Passed = ExpectTrap (
+    Result, TrapCause::IllegalInstruction, 24, "invalid static rounding mode traps"
+    ) && Passed;
+  Passed = Expect (
+    Processor.FloatRegisterBits (3) == 0xdeadbeefU, "rounding trap preserves destination"
+    ) && Passed;
+  Passed = Expect (Processor.Fflags () == 0x01U, "rounding trap preserves flags") && Passed;
+  Passed = Expect (Processor.Pc () == 24, "rounding trap preserves PC") && Passed;
+
+  Passed = PutInstruction (GuestMemory, 28, EncodeFloat (0x00, 2, 1, 7, 3)) && Passed;
+  Processor.SetPc (28);
+  Processor.SetFrm (1);
+  Result = Processor.Step ();
+  Passed = ExpectTrap (
+    Result, TrapCause::IllegalInstruction, 28, "unsupported dynamic rounding mode traps"
+    ) && Passed;
+  Passed = Expect (
+    Processor.FloatRegisterBits (3) == 0xdeadbeefU, "dynamic rounding trap preserves destination"
+    ) && Passed;
+  Passed = Expect (Processor.Fflags () == 0x01U, "dynamic rounding trap preserves flags") && Passed;
+  return Passed;
+}
+
+bool TestFloatingRawTransfersAndLoadFaults ()
+{
+  Memory GuestMemory (64);
+  Cpu Processor (GuestMemory);
+  bool Passed = PutInstruction (GuestMemory, 0, EncodeI (0, 1, 2, 3, 0x07U));
+  Passed = PutInstruction (GuestMemory, 4, EncodeFloat (0x70, 0, 3, 0, 4)) && Passed;
+  Passed = PutInstruction (GuestMemory, 8, EncodeI (0, 1, 2, 5, 0x07U)) && Passed;
+  Passed = Expect (GuestMemory.Write32 (48, 0x7fa12345U).has_value (), "flw data setup") && Passed;
+  Processor.SetRegister (1, 48);
+
+  Passed = Expect (Processor.Step ().has_value (), "flw executes") && Passed;
+  Passed = Expect (
+    Processor.FloatRegisterBits (3) == 0x7fa12345U, "flw preserves raw NaN payload"
+    ) && Passed;
+  Passed = Expect (Processor.Step ().has_value (), "fmv.x.w executes") && Passed;
+  Passed = Expect (Processor.Register (4) == 0x7fa12345U, "fmv.x.w preserves raw bits") && Passed;
+
+  Processor.SetFloatRegisterBits (5, 0x12345678U);
+  Processor.SetRegister (1, 50);
+  auto Result = Processor.Step ();
+  Passed = ExpectTrap (
+    Result, TrapCause::LoadAddressMisaligned, 8, "misaligned flw traps"
+    ) && Passed;
+  Passed = ExpectFaultAddress (Result, 50, "flw reports fault address") && Passed;
+  Passed = Expect (
+    Processor.FloatRegisterBits (5) == 0x12345678U, "failed flw preserves destination"
+    ) && Passed;
+  Passed = Expect (Processor.Pc () == 8, "failed flw preserves PC") && Passed;
+  return Passed;
+}
+
+bool TestFloatingExceptionalCasesAndFlags ()
+{
+  Memory GuestMemory (28);
+  Cpu Processor (GuestMemory);
+  bool Passed = PutInstruction (GuestMemory, 0, EncodeFloat (0x00, 2, 1, 0, 3));
+  Passed = PutInstruction (GuestMemory, 4, EncodeFloat (0x50, 2, 1, 2, 4)) && Passed;
+  Passed = PutInstruction (GuestMemory, 8, EncodeFloat (0x50, 2, 1, 2, 4)) && Passed;
+  Passed = PutInstruction (GuestMemory, 12, EncodeFloat (0x50, 2, 1, 2, 4)) && Passed;
+  Passed = PutInstruction (GuestMemory, 16, EncodeFloat (0x0c, 2, 1, 0, 3)) && Passed;
+  Passed = PutInstruction (GuestMemory, 20, EncodeFloat (0x0c, 2, 1, 0, 3)) && Passed;
+  Passed = PutInstruction (GuestMemory, 24, EncodeFloat (0x00, 2, 1, 0, 3)) && Passed;
+
+  Processor.SetFloatRegisterBits (1, 0x7fc12345U);
+  Processor.SetFloatRegisterBits (2, 0x3f800000U);
+  Passed = Expect (Processor.Step ().has_value (), "quiet NaN arithmetic executes") && Passed;
+  Passed = Expect (
+    Processor.FloatRegisterBits (3) == 0x7fc00000U, "arithmetic NaN is canonical"
+    ) && Passed;
+  Passed = Expect (Processor.Fflags () == 0, "quiet NaN arithmetic does not raise NV") && Passed;
+
+  Processor.SetFloatRegisterBits (1, 0x00000000U);
+  Processor.SetFloatRegisterBits (2, 0x80000000U);
+  Passed = Expect (Processor.Step ().has_value (), "feq.s signed zero executes") && Passed;
+  Passed = Expect (Processor.Register (4) == 1, "feq.s considers signed zeros equal") && Passed;
+
+  Processor.SetFloatRegisterBits (1, 0x7fc12345U);
+  Processor.SetFloatRegisterBits (2, 0x7fc54321U);
+  Passed = Expect (Processor.Step ().has_value (), "feq.s quiet NaN executes") && Passed;
+  Passed = Expect (Processor.Register (4) == 0, "feq.s quiet NaN is unordered") && Passed;
+  Passed = Expect (Processor.Fflags () == 0, "feq.s quiet NaN does not raise NV") && Passed;
+
+  Processor.SetFloatRegisterBits (1, 0x7f812345U);
+  Passed = Expect (Processor.Step ().has_value (), "feq.s signaling NaN executes") && Passed;
+  Passed = Expect (Processor.Register (4) == 0, "feq.s signaling NaN is unordered") && Passed;
+  Passed = Expect (Processor.Fflags () == 0x10U, "feq.s signaling NaN raises NV") && Passed;
+
+  Processor.SetFloatRegisterBits (1, 0x3f800000U);
+  Processor.SetFloatRegisterBits (2, 0);
+  Passed = Expect (Processor.Step ().has_value (), "finite divide by zero executes") && Passed;
+  Passed = Expect (Processor.FloatRegisterBits (3) == 0x7f800000U, "division produces infinity") && Passed;
+  Passed = Expect (Processor.Fflags () == 0x18U, "DZ accrues with prior NV") && Passed;
+
+  Processor.SetFloatRegisterBits (1, 0);
+  Passed = Expect (Processor.Step ().has_value (), "zero divided by zero executes") && Passed;
+  Passed = Expect (
+    Processor.FloatRegisterBits (3) == 0x7fc00000U, "invalid division produces canonical NaN"
+    ) && Passed;
+  Passed = Expect (Processor.Fflags () == 0x18U, "invalid and divide flags remain accrued") && Passed;
+
+  Processor.SetFloatRegisterBits (1, 0x7f812345U);
+  Processor.SetFloatRegisterBits (2, 0x3f800000U);
+  Passed = Expect (Processor.Step ().has_value (), "signaling NaN arithmetic executes") && Passed;
+  Passed = Expect (
+    Processor.FloatRegisterBits (3) == 0x7fc00000U, "signaling NaN arithmetic canonicalizes"
+    ) && Passed;
+  Passed = Expect (Processor.Fflags () == 0x18U, "arithmetic flags stay accumulated") && Passed;
+
+  struct InvalidArithmeticCase {
+    std::uint32_t Instruction;
+    std::uint32_t Left;
+    std::uint32_t Right;
+    std::string_view Description;
+  };
+  constexpr std::array InvalidArithmeticCases{
+    InvalidArithmeticCase{
+      EncodeFloat (0x0c, 2, 1, 0, 3), 0, 0, "zero divided by zero independently raises NV"
+    },
+    InvalidArithmeticCase{
+      EncodeFloat (0x00, 2, 1, 0, 3), 0x7f812345U, 0x3f800000U,
+      "signaling NaN arithmetic independently raises NV"
+    },
+  };
+  for (const InvalidArithmeticCase &Current : InvalidArithmeticCases) {
+    Memory FreshMemory (4);
+    Cpu FreshProcessor (FreshMemory);
+    Passed = PutInstruction (FreshMemory, 0, Current.Instruction) && Passed;
+    FreshProcessor.SetFloatRegisterBits (1, Current.Left);
+    FreshProcessor.SetFloatRegisterBits (2, Current.Right);
+    Passed = Expect (FreshProcessor.Step ().has_value (), Current.Description) && Passed;
+    Passed = Expect (FreshProcessor.Fflags () == 0x10U, Current.Description) && Passed;
   }
   return Passed;
 }
@@ -550,12 +966,12 @@ bool TestFenceAndEnvironment ()
 
 bool TestIllegalInstructions ()
 {
-  Memory GuestMemory (16);
+  constexpr std::uint32_t Orn = EncodeR (0x20, 2, 1, 6, 3);
+  Memory GuestMemory (8);
   Cpu Processor (GuestMemory);
   bool Passed = PutInstruction (GuestMemory, 0, 0xffffffffU);
-  Passed = PutInstruction (GuestMemory, 4, EncodeR (0x01, 2, 1, 0, 3)) && Passed; // recognized mul
-  Passed = PutInstruction (GuestMemory, 8, 0x403170b3U) && Passed; // recognized andn
-  Passed = PutInstruction (GuestMemory, 12, 0xffc12087U) && Passed; // recognized flw
+  Passed = PutInstruction (GuestMemory, 4, Orn) && Passed;
+  Passed = Expect (riscv::decoder::Decode (Orn).has_value (), "orn is recognized") && Passed;
   Processor.SetRegister (3, 0x12345678U);
 
   auto Result = Processor.Step ();
@@ -566,7 +982,7 @@ bool TestIllegalInstructions ()
     "unsupported instruction preserves registers"
     ) && Passed;
 
-  constexpr std::array ExtensionAddresses{4U, 8U, 12U};
+  constexpr std::array ExtensionAddresses{4U};
   for (std::uint32_t Address : ExtensionAddresses) {
     Processor.SetPc (Address);
     Result = Processor.Step ();
@@ -736,6 +1152,8 @@ bool TestHostRegisterIndexValidation ()
   Cpu Processor (GuestMemory);
   bool ReadRejected = false;
   bool WriteRejected = false;
+  bool FloatReadRejected = false;
+  bool FloatWriteRejected = false;
 
   try {
     static_cast<void> (Processor.Register (32));
@@ -747,9 +1165,21 @@ bool TestHostRegisterIndexValidation ()
   } catch (const std::out_of_range &) {
     WriteRejected = true;
   }
+  try {
+    static_cast<void> (Processor.FloatRegisterBits (32));
+  } catch (const std::out_of_range &) {
+    FloatReadRejected = true;
+  }
+  try {
+    Processor.SetFloatRegisterBits (32, 1);
+  } catch (const std::out_of_range &) {
+    FloatWriteRejected = true;
+  }
 
   return Expect (ReadRejected, "invalid host register read is rejected") &&
-         Expect (WriteRejected, "invalid host register write is rejected");
+          Expect (WriteRejected, "invalid host register write is rejected") &&
+          Expect (FloatReadRejected, "invalid host floating register read is rejected") &&
+          Expect (FloatWriteRejected, "invalid host floating register write is rejected");
 }
 
 } // namespace
@@ -757,9 +1187,17 @@ bool TestHostRegisterIndexValidation ()
 int main ()
 {
   bool Passed = TestMemoryAccess ();
+  Passed = TestBulkMemoryAccess () && Passed;
   Passed = TestArithmeticX0AndAliasing () && Passed;
   Passed = TestRegisterIntegerOperations () && Passed;
   Passed = TestImmediateIntegerOperations () && Passed;
+  Passed = TestMultiplyExtension () && Passed;
+  Passed = TestDivideExtension () && Passed;
+  Passed = TestBundledZbbExtensions () && Passed;
+  Passed = TestAndn () && Passed;
+  Passed = TestFloatingArithmeticAndConversion () && Passed;
+  Passed = TestFloatingRawTransfersAndLoadFaults () && Passed;
+  Passed = TestFloatingExceptionalCasesAndFlags () && Passed;
   Passed = TestUpperImmediateOperations () && Passed;
   Passed = TestLoadAndStore () && Passed;
   Passed = TestNarrowLoadsAndStores () && Passed;

@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <span>
 #include <vector>
 
 namespace riscv::machine {
@@ -31,6 +32,12 @@ public:
   std::expected<std::uint32_t, MemoryFault> Read32 (std::uint32_t Address) const noexcept;
 
   [[nodiscard]]
+  std::expected<void, MemoryFault> ReadBytes (
+    std::uint32_t Address,
+    std::span<std::byte> Destination
+    ) const noexcept;
+
+  [[nodiscard]]
   std::expected<void, MemoryFault> Write8 (
     std::uint32_t Address,
     std::uint8_t Value
@@ -46,6 +53,19 @@ public:
   std::expected<void, MemoryFault> Write32 (
     std::uint32_t Address,
     std::uint32_t Value
+    ) noexcept;
+
+  [[nodiscard]]
+  std::expected<void, MemoryFault> WriteBytes (
+    std::uint32_t Address,
+    std::span<const std::byte> Source
+    ) noexcept;
+
+  [[nodiscard]]
+  std::expected<void, MemoryFault> FillBytes (
+    std::uint32_t Address,
+    std::size_t Size,
+    std::byte Value = std::byte{0}
     ) noexcept;
 
 private:

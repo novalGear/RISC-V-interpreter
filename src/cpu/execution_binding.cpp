@@ -36,6 +36,10 @@ constexpr std::array RegisterImmediateOperands{
   OperandContract{"rs1", Interpretation::IntegerRegisterIndex, 5},
   OperandContract{"imm", Interpretation::Signed, 12},
 };
+constexpr std::array RegisterSourceOperands{
+  OperandContract{"rd", Interpretation::IntegerRegisterIndex, 5},
+  OperandContract{"rs1", Interpretation::IntegerRegisterIndex, 5},
+};
 constexpr std::array ShiftImmediateOperands{
   OperandContract{"rd", Interpretation::IntegerRegisterIndex, 5},
   OperandContract{"rs1", Interpretation::IntegerRegisterIndex, 5},
@@ -63,12 +67,38 @@ constexpr std::array FenceOperands{
   OperandContract{"pred", Interpretation::FenceSet, 4},
   OperandContract{"succ", Interpretation::FenceSet, 4},
 };
+constexpr std::array FloatingBinaryOperands{
+  OperandContract{"rd", Interpretation::FloatingRegisterIndex, 5},
+  OperandContract{"rs1", Interpretation::FloatingRegisterIndex, 5},
+  OperandContract{"rs2", Interpretation::FloatingRegisterIndex, 5},
+  OperandContract{"rm", Interpretation::RoundingMode, 3},
+};
+constexpr std::array IntegerToFloatingOperands{
+  OperandContract{"rd", Interpretation::FloatingRegisterIndex, 5},
+  OperandContract{"rs1", Interpretation::IntegerRegisterIndex, 5},
+  OperandContract{"rm", Interpretation::RoundingMode, 3},
+};
+constexpr std::array FloatingCompareOperands{
+  OperandContract{"rd", Interpretation::IntegerRegisterIndex, 5},
+  OperandContract{"rs1", Interpretation::FloatingRegisterIndex, 5},
+  OperandContract{"rs2", Interpretation::FloatingRegisterIndex, 5},
+};
+constexpr std::array FloatingLoadOperands{
+  OperandContract{"rd", Interpretation::FloatingRegisterIndex, 5},
+  OperandContract{"rs1", Interpretation::IntegerRegisterIndex, 5},
+  OperandContract{"imm", Interpretation::Signed, 12},
+};
+constexpr std::array FloatingToIntegerOperands{
+  OperandContract{"rd", Interpretation::IntegerRegisterIndex, 5},
+  OperandContract{"rs1", Interpretation::FloatingRegisterIndex, 5},
+};
 constexpr std::array<OperandContract, 0> NoOperands{};
 constexpr std::array Contracts{
   BindingContract{"add", ExecutionKind::Add, RegisterRegisterOperands},
   BindingContract{"addi", ExecutionKind::Addi, RegisterImmediateOperands},
   BindingContract{"and", ExecutionKind::And, RegisterRegisterOperands},
   BindingContract{"andi", ExecutionKind::Andi, RegisterImmediateOperands},
+  BindingContract{"andn", ExecutionKind::Andn, RegisterRegisterOperands},
   BindingContract{"auipc", ExecutionKind::Auipc, UpperImmediateOperands},
   BindingContract{"beq", ExecutionKind::Beq, BranchOperands},
   BindingContract{"bge", ExecutionKind::Bge, BranchOperands},
@@ -76,9 +106,19 @@ constexpr std::array Contracts{
   BindingContract{"blt", ExecutionKind::Blt, BranchOperands},
   BindingContract{"bltu", ExecutionKind::Bltu, BranchOperands},
   BindingContract{"bne", ExecutionKind::Bne, BranchOperands},
+  BindingContract{"div", ExecutionKind::Div, RegisterRegisterOperands},
+  BindingContract{"divu", ExecutionKind::Divu, RegisterRegisterOperands},
   BindingContract{"ebreak", ExecutionKind::Ebreak, NoOperands},
   BindingContract{"ecall", ExecutionKind::Ecall, NoOperands},
+  BindingContract{"fadd_s", ExecutionKind::FaddS, FloatingBinaryOperands},
+  BindingContract{"fcvt_s_w", ExecutionKind::FcvtSW, IntegerToFloatingOperands},
   BindingContract{"fence", ExecutionKind::Fence, FenceOperands},
+  BindingContract{"fdiv_s", ExecutionKind::FdivS, FloatingBinaryOperands},
+  BindingContract{"feq_s", ExecutionKind::FeqS, FloatingCompareOperands},
+  BindingContract{"flw", ExecutionKind::Flw, FloatingLoadOperands},
+  BindingContract{"fmul_s", ExecutionKind::FmulS, FloatingBinaryOperands},
+  BindingContract{"fmv_x_w", ExecutionKind::FmvXW, FloatingToIntegerOperands},
+  BindingContract{"fsub_s", ExecutionKind::FsubS, FloatingBinaryOperands},
   BindingContract{"jal", ExecutionKind::Jal, JumpOperands},
   BindingContract{"jalr", ExecutionKind::Jalr, RegisterImmediateOperands},
   BindingContract{"lb", ExecutionKind::Lb, RegisterImmediateOperands},
@@ -87,8 +127,14 @@ constexpr std::array Contracts{
   BindingContract{"lhu", ExecutionKind::Lhu, RegisterImmediateOperands},
   BindingContract{"lui", ExecutionKind::Lui, UpperImmediateOperands},
   BindingContract{"lw", ExecutionKind::Lw, RegisterImmediateOperands},
+  BindingContract{"mul", ExecutionKind::Mul, RegisterRegisterOperands},
+  BindingContract{"mulh", ExecutionKind::Mulh, RegisterRegisterOperands},
+  BindingContract{"mulhsu", ExecutionKind::Mulhsu, RegisterRegisterOperands},
+  BindingContract{"mulhu", ExecutionKind::Mulhu, RegisterRegisterOperands},
   BindingContract{"or", ExecutionKind::Or, RegisterRegisterOperands},
   BindingContract{"ori", ExecutionKind::Ori, RegisterImmediateOperands},
+  BindingContract{"rem", ExecutionKind::Rem, RegisterRegisterOperands},
+  BindingContract{"remu", ExecutionKind::Remu, RegisterRegisterOperands},
   BindingContract{"sb", ExecutionKind::Sb, StoreOperands},
   BindingContract{"sh", ExecutionKind::Sh, StoreOperands},
   BindingContract{"sll", ExecutionKind::Sll, RegisterRegisterOperands},
@@ -97,6 +143,8 @@ constexpr std::array Contracts{
   BindingContract{"slti", ExecutionKind::Slti, RegisterImmediateOperands},
   BindingContract{"sltiu", ExecutionKind::Sltiu, RegisterImmediateOperands},
   BindingContract{"sltu", ExecutionKind::Sltu, RegisterRegisterOperands},
+  BindingContract{"sext_b", ExecutionKind::SextB, RegisterSourceOperands},
+  BindingContract{"sext_h", ExecutionKind::SextH, RegisterSourceOperands},
   BindingContract{"sra", ExecutionKind::Sra, RegisterRegisterOperands},
   BindingContract{"srai", ExecutionKind::Srai, ShiftImmediateOperands},
   BindingContract{"srl", ExecutionKind::Srl, RegisterRegisterOperands},
@@ -105,6 +153,7 @@ constexpr std::array Contracts{
   BindingContract{"sw", ExecutionKind::Sw, StoreOperands},
   BindingContract{"xor", ExecutionKind::Xor, RegisterRegisterOperands},
   BindingContract{"xori", ExecutionKind::Xori, RegisterImmediateOperands},
+  BindingContract{"zext_h_rv32", ExecutionKind::ZextH, RegisterSourceOperands},
 };
 
 void ValidateOperands (

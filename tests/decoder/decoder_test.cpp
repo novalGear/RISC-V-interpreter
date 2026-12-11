@@ -265,14 +265,11 @@ bool TestRoundingModesAndFenceSets ()
   Passed = ExpectDisassembly (
     0x0b60000fU, "fence irw, or", "canonical fence-set order"
     ) && Passed;
-  Passed = Expect (
-    !Decode (0x1b60000fU).has_value (), "fence requires zero fm"
+  Passed = ExpectDisassembly (
+    0x8330000fU, "fence rw, rw", "FENCE.TSO decodes as fence"
     ) && Passed;
-  Passed = Expect (
-    !Decode (0x0b60800fU).has_value (), "fence requires zero rs1"
-    ) && Passed;
-  Passed = Expect (
-    !Decode (0x0b60008fU).has_value (), "fence requires zero rd"
+  Passed = ExpectDisassembly (
+    0x1b6f8f8fU, "fence irw, or", "fence ignores fm, rs1, and rd"
     ) && Passed;
   return Passed;
 }

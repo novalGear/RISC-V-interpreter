@@ -351,7 +351,7 @@ class GenerateDecodeTableTests(GeneratorFixture):
         self.assertEqual(by_name["flw"].operands[0].interpretation, "FloatingRegisterIndex")
         self.assertEqual(by_name["fadd_s"].operands[3].interpretation, "RoundingMode")
         self.assertEqual(by_name["fence"].operands[0].interpretation, "FenceSet")
-        self.assertEqual(by_name["fence"].legality_mask, 0xF00F8F80)
+        self.assertEqual(by_name["fence"].legality_mask, 0)
         self.assertEqual(by_name["fence"].legality_match, 0)
 
 

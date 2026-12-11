@@ -92,8 +92,7 @@
         {"name": "succ", "width": 4, "interpretation": "fence_set", "pieces": [{"field": "succ", "field_lsb": 0, "width": 4, "destination_lsb": 0}]}
       ],
       "format_tokens": [{"kind": "mnemonic"}, {"kind": "literal", "text": " "}, {"kind": "operand", "operand": "pred"}, {"kind": "literal", "text": ", "}, {"kind": "operand", "operand": "succ"}],
-      "intentionally_ignored_fields": [],
-      "field_constraints": [{"field": "fm", "value": 0}, {"field": "rs1", "value": 0}, {"field": "rd", "value": 0}]
+      "intentionally_ignored_fields": ["fm", "rs1", "rd"]
     },
     "f_load": {
       "operands": [

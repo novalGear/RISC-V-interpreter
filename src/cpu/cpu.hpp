@@ -35,6 +35,14 @@ public:
   [[nodiscard]] std::uint32_t Register (std::size_t Index) const;
   void SetRegister (std::size_t Index, std::uint32_t Value);
 
+  [[nodiscard]] std::uint32_t FloatRegisterBits (std::size_t Index) const;
+  void SetFloatRegisterBits (std::size_t Index, std::uint32_t Value);
+
+  [[nodiscard]] std::uint8_t Frm () const noexcept;
+  void SetFrm (std::uint8_t Value);
+  [[nodiscard]] std::uint8_t Fflags () const noexcept;
+  void SetFflags (std::uint8_t Value);
+
   [[nodiscard]] std::uint32_t Pc () const noexcept;
   void SetPc (std::uint32_t Value) noexcept;
 
@@ -45,6 +53,9 @@ private:
 
   machine::Memory &Memory_;
   std::array<std::uint32_t, RegisterCount> Registers_{};
+  std::array<std::uint32_t, RegisterCount> FloatRegisters_{};
+  std::uint8_t Frm_ = 0;
+  std::uint8_t Fflags_ = 0;
   std::uint32_t Pc_ = 0;
 };
 
